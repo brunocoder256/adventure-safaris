@@ -19,6 +19,15 @@ export class EarthExperience {
     this.autoRotateSpeed = 0.48;
     this.isDestroyed = false;
     this.animationId = null;
+    this.paused = false;
+    this.hidden = false;
+    this.offscreen = false;
+    this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this._textures = [];
+    this._onVisibilityChange = () => {
+      this.hidden = document.hidden;
+      this.updateRunningState();
+    };
     this.init();
   }
 
@@ -34,7 +43,9 @@ export class EarthExperience {
       this.createAtmosphere();
       this.setupControls();
       this.setupResize();
-      this.animate();
+      this.setupVisibility();
+      this.updateRunningState();
+      if (this.paused) this.renderFrame();
     } catch (err) {
       console.error('Earth init failed:', err);
       this.showFallback();
@@ -64,6 +75,10 @@ export class EarthExperience {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
+    this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      this.stopLoop();
+    });
   }
 
   setupLighting() {
@@ -103,11 +118,11 @@ export class EarthExperience {
   createEarth() {
     const loader = new THREE.TextureLoader();
     loader.setCrossOrigin('anonymous');
-    const base = 'https://threejs.org/examples/textures/planets/';
+    const base = '/assets/earth/';
 
-    const dayTexture = loader.load(base + 'earth_day_4096.jpg');
-    const nightTexture = loader.load(base + 'earth_night_4096.jpg');
-    const reliefTexture = loader.load(base + 'earth_bump_roughness_clouds_4096.jpg');
+    const dayTexture = loader.load(base + 'earth_day_4096.jpg', undefined, undefined, () => this.showFallback());
+    const nightTexture = loader.load(base + 'earth_night_4096.jpg', undefined, undefined, () => this.showFallback());
+    const reliefTexture = loader.load(base + 'earth_bump_roughness_clouds_4096.jpg', undefined, undefined, () => this.showFallback());
 
     dayTexture.colorSpace = THREE.SRGBColorSpace;
     nightTexture.colorSpace = THREE.SRGBColorSpace;
@@ -160,17 +175,13 @@ export class EarthExperience {
     this.globe = new THREE.Mesh(new THREE.SphereGeometry(1, 96, 96), earthMaterial);
     this.scene.add(this.globe);
 
-    // Store texture refs for disposal
     this._textures = [dayTexture, nightTexture, reliefTexture];
+    this._cloudTexture = reliefTexture;
   }
 
   createClouds() {
-    const loader = new THREE.TextureLoader();
-    loader.setCrossOrigin('anonymous');
-    const cloudTexture = loader.load('https://threejs.org/examples/textures/planets/earth_bump_roughness_clouds_4096.jpg');
-
     const cloudMaterial = new THREE.MeshPhongMaterial({
-      map: cloudTexture,
+      map: this._cloudTexture,
       transparent: true,
       opacity: 0.3,
       depthWrite: false,
@@ -179,7 +190,6 @@ export class EarthExperience {
     });
     this.clouds = new THREE.Mesh(new THREE.SphereGeometry(1.012, 96, 96), cloudMaterial);
     this.scene.add(this.clouds);
-    this._cloudTexture = cloudTexture;
   }
 
   createAtmosphere() {
@@ -217,10 +227,14 @@ export class EarthExperience {
     this.controls.enablePan = false;
     this.controls.minDistance = 2.8;
     this.controls.maxDistance = 6.0;
-    this.controls.autoRotate = true;
+    this.controls.autoRotate = !this.reducedMotion;
     this.controls.autoRotateSpeed = this.autoRotateSpeed;
     this.controls.rotateSpeed = 0.55;
     this.controls.zoomSpeed = 0.55;
+    this.controls.addEventListener('start', () => this.startLoop());
+    this.controls.addEventListener('change', () => {
+      if (this.paused && !this.hidden && !this.offscreen) this.renderFrame();
+    });
   }
 
   setupResize() {
@@ -230,6 +244,48 @@ export class EarthExperience {
     this.resize();
   }
 
+  setupVisibility() {
+    document.addEventListener('visibilitychange', this._onVisibilityChange);
+    if ('IntersectionObserver' in window) {
+      this._io = new IntersectionObserver((entries) => {
+        const entry = entries[0];
+        this.offscreen = entry ? !entry.isIntersecting : false;
+        this.updateRunningState();
+      }, { threshold: 0.05 });
+      this._io.observe(this.stage);
+    }
+  }
+
+  updateRunningState() {
+    const shouldPause = this.hidden || this.offscreen;
+    if (shouldPause) {
+      this.stopLoop();
+      return;
+    }
+    if (this.reducedMotion) {
+      this.stopLoop();
+      this.renderFrame();
+      return;
+    }
+    this.startLoop();
+  }
+
+  startLoop() {
+    if (this.isDestroyed || this.hidden || this.offscreen || this.animationId) return;
+    if (this.reducedMotion) return;
+    this.paused = false;
+    this.clock.getDelta();
+    this.animationId = requestAnimationFrame(() => this.animate());
+  }
+
+  stopLoop() {
+    this.paused = true;
+    if (this.animationId) {
+      cancelAnimationFrame(this.animationId);
+      this.animationId = null;
+    }
+  }
+
   resize() {
     if (this.isDestroyed) return;
     const w = Math.max(1, Math.floor(this.stage.clientWidth));
@@ -237,36 +293,48 @@ export class EarthExperience {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    if (this.paused && !this.hidden && !this.offscreen) this.renderFrame();
+  }
+
+  renderFrame() {
+    if (this.isDestroyed || !this.renderer || !this.scene || !this.camera) return;
+    if (this.controls) this.controls.update();
+    this.renderer.render(this.scene, this.camera);
   }
 
   animate() {
-    if (this.isDestroyed) return;
+    if (this.isDestroyed || this.hidden || this.offscreen) {
+      this.stopLoop();
+      return;
+    }
     const delta = this.clock.getDelta();
     if (this.globe) this.globe.rotation.y += delta * 0.025;
     if (this.clouds) this.clouds.rotation.y += delta * 0.034;
     if (this.stars) this.stars.rotation.y += delta * 0.0015;
-    if (this.controls) this.controls.update();
-    this.renderer.render(this.scene, this.camera);
+    this.renderFrame();
     this.animationId = requestAnimationFrame(() => this.animate());
   }
 
   showFallback() {
-    if (!this.stage) return;
+    if (!this.stage || this.stage.classList.contains('earth-fallback')) return;
     this.stage.classList.add('earth-fallback');
+    this.stopLoop();
   }
 
   destroy() {
     this.isDestroyed = true;
-    if (this.animationId) cancelAnimationFrame(this.animationId);
+    this.stopLoop();
+    document.removeEventListener('visibilitychange', this._onVisibilityChange);
+    if (this._io) this._io.disconnect();
     if (this._ro) this._ro.disconnect();
     if (this.controls) this.controls.dispose();
     if (this.renderer) this.renderer.dispose();
 
-    // Dispose textures
-    if (this._textures) this._textures.forEach(t => t.dispose());
-    if (this._cloudTexture) this._cloudTexture.dispose();
+    const disposed = new Set();
+    if (this._textures) this._textures.forEach(t => {
+      if (t && !disposed.has(t)) { t.dispose(); disposed.add(t); }
+    });
 
-    // Dispose geometries and materials
     this.scene?.traverse(obj => {
       if (obj.geometry) obj.geometry.dispose();
       if (obj.material) {
