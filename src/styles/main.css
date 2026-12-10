@@ -1259,7 +1259,7 @@ a { color: inherit; text-decoration: none; }
   display: block;
   margin-bottom: 2px;
 }
-.contact-mini b { font: 600 14px/1 Manrope; color: #fff; }
+.contact-mini b { font: 600 14px/1 Manrope; color: #fff; word-break: break-word; }
 
 .booking-form {
   display: grid;
